@@ -5,6 +5,7 @@ from typing import Callable
 
 torch.set_default_dtype(torch.float64)
 
+
 class ODESolver:
     """
     Classic RK4 ODE solver

@@ -11,6 +11,10 @@ torch.set_default_dtype(torch.float64)
 
 
 class FuncRepr:
+    """
+    u(x, y) = sum_{i=1}^n h_i(x) g_i(y) + sum_{i=1}^n a_i h_i^2(x) g_i^2(y)
+    """
+
     names: list[str] = ['h', 'g']
     primes: list[str] = ['v', 'vp', 'vpp']
 
@@ -47,6 +51,7 @@ class FuncRepr:
                 'vpp': torch.tensor([]),
             },
         }
+        self.coefficients: torch.Tensor = torch.tensor([0.] * n)
 
         self._setup_functions()
 
@@ -102,7 +107,8 @@ class FuncRepr:
     def calc(self, x: float, y: float):
         h_x = self.functions['h']['v'][self.idx(x)]
         g_y = self.functions['g']['v'][self.idx(y)]
-        return torch.dot(h_x, g_y)
+
+        return torch.dot(h_x, g_y) + torch.sum(self.coefficients * h_x**2 * g_y**2)
 
     def idx(self, t: float):
         return round((t - self.t0) / self.subgrid_size)
@@ -121,7 +127,16 @@ class FuncRepr:
                 axes[i][name_i].plot(self.subgrid, self.functions[name]['v'][:, i].tolist(), 'b-', label=name, linewidth=1)
                 axes[i][name_i].legend(fontsize=10)
                 axes[i][name_i].grid(True, alpha=0.3)
-                axes[i][name_i].set_title(f'{name}{i + 1} approximation', fontsize=10)
+                axes[i][name_i].set_title(f'{name}{i + 1}', fontsize=10)
+
+        axes[self.n][0].margins(x=0.15, y=0.15)
+        axes[self.n][0].scatter([i for i in range(1, self.n + 1)], self.coefficients.tolist(), color='blue', marker='o')
+        for i in range(self.n):
+            axes[self.n][0].annotate(f'a_{i+1}={self.coefficients[i].item()}',
+                         xy=(i + 1, self.coefficients[i].item()),
+                         xytext=(5, 5),
+                         textcoords='offset points')
+        axes[self.n][0].set_title(f'coefficients', fontsize=10)
 
         plt.tight_layout()
         plt.savefig(f'plots/plot-{suffix}{file_index}.png', dpi=150)

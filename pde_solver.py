@@ -23,7 +23,7 @@ class PDEState:
 class PDESolver:
     """
     PDESolver for equation:
-    -Delta u(x, y) + lambda e^{u(x, y) = 0}
+    Delta u(x, y) + lambda (1 + u(x,y) + u^2(x,y) / 2)) = 0}
     """
 
     def __init__(
@@ -82,18 +82,29 @@ class PDESolver:
 
     def _calc_divergence_norm(self, n: int):
         integral: float = 0.0
+        r = self.state.repr
+        c = r.coefficients
+        h = r.functions['h']
+        g = r.functions['g']
         for ix in range(self.state.repr.subgrid_cardinality):
             for iy in range(self.state.repr.subgrid_cardinality):
+                value = self.state.repr.calc(r.subgrid[ix], r.subgrid[iy]).item()
+                nonlinear_part: float = 1 + value + value**2 / 2
+                repr_linear_part: float = (
+                    torch.dot(h['vpp'][ix][:n], g['v'][iy][:n]).item() +
+                    torch.dot(g['vpp'][iy][:n], h['v'][ix][:n]).item()
+                )
+                repr_quadratic_part: float = 2 * (
+                    torch.sum(c[:n] * h['vpp'][ix][:n] * h['v'][ix][:n] * g['v'][iy][:n]**2).item() +
+                    torch.sum(c[:n] * h['vp'][ix][:n]**2 * g['v'][iy][:n]**2).item() +
+                    torch.sum(c[:n] * g['vpp'][iy][:n] * g['v'][iy][:n] * h['v'][ix][:n]**2).item() +
+                    torch.sum(c[:n] * g['vp'][iy][:n]**2 * h['v'][ix][:n]**2).item()
+                )
                 integral += (
-                    (
-                        torch.dot(self.state.repr.functions['h']['vpp'][ix][:n], self.state.repr.functions['g']['v'][iy][:n]) +
-                        torch.dot(self.state.repr.functions['g']['vpp'][iy][:n], self.state.repr.functions['h']['v'][ix][:n]) -
-                        self.state.lambda_ * torch.exp(torch.dot(
-                            self.state.repr.functions['h']['v'][ix][:n],
-                            self.state.repr.functions['g']['v'][iy][:n]
-                        )
-                    )
-                ).item())**2
+                    repr_linear_part +
+                    repr_quadratic_part +
+                    self.state.lambda_ * nonlinear_part
+                )**2
         return math.sqrt(integral / (self.state.repr.subgrid_cardinality**2))
 
     def _extrapolate_state(self):
@@ -112,6 +123,15 @@ class PDESolver:
                 self.state.repr.functions[name][prime] = \
                     self.last_states[0].repr.functions[name][prime] + func_delta * delta + func_2delta * delta * (delta + delta_last)
 
+        c_delta = 0 if delta_last == 0 \
+            else (self.last_states[0].repr.coefficients - self.last_states[1].repr.coefficients) / delta_last
+        c_b_delta = 0 if delta_b_last == 0 \
+            else (self.last_states[1].repr.coefficients - self.last_states[2].repr.coefficients) / delta_b_last
+        c_2delta = 0 if delta_last + delta_b_last == 0 \
+            else (c_delta - c_b_delta) / (delta_last + delta_b_last)
+        self.state.repr.coefficients = \
+            self.last_states[0].repr.coefficients + c_delta * delta + c_2delta * delta * (delta + delta_last)
+
     def _shift_states(self):
         self.last_states[2] = self.last_states[1]
         self.last_states[1] = self.last_states[0]
@@ -128,7 +148,7 @@ class PDESolver:
 
         for n in range(1, self.n + 1):
             # log
-            print(f'Start iterations for n = {n}.')
+            print(f'Start iterations for n = {n}.', '-' * 40, '|')
 
             self._pass_lambda_iterations(n)
 
@@ -152,6 +172,7 @@ class PDESolver:
                     self._pass_lambda_iterations(n)
             except Exception as e:
                 print(e)
+                print('/' * 30)
 
                 step /= 1.5
                 self.state.lambda_ = self.last_states[0].lambda_ + step
@@ -243,6 +264,7 @@ class PDESolver:
         iteration_index = -1
         while True:
             iteration_index += 1
+            last_c: torch.Tensor = self.state.repr.coefficients.clone()
             last_h: torch.Tensor = self.state.repr.functions['h']['v'].clone()
             last_g: torch.Tensor = self.state.repr.functions['g']['v'].clone()
 
@@ -253,28 +275,77 @@ class PDESolver:
                 # log
                 print(f'Iteration by {main_func} started.')
 
-                const_tensor_stack = self.state.repr.functions[const_func]['v'].clone()
-                const_pp_tensor_stack = self.state.repr.functions[const_func]['vpp'].clone()
+                g = self.state.repr.functions[const_func]
+                a = self.state.repr.coefficients
+                integral_multiplier: float = self.state.repr.subgrid_size
+                lhs_g_integrals: dict[str, torch.Tensor] = {
+                    'g_k g_q': torch.einsum('nk,nq->kq', g['v'], g['v']),
+                    '4 a_k a_q g_k^2 g_q^2': 4 * torch.einsum('k,q,nk,nq->kq', a, a, g['v']**2, g['v']**2),
+                    '2 a_q g_k g_q^2': 2 * torch.einsum('q,nk,nq->kq', a, g['v'], g['v']**2),
+                    '2 a_k g_k^2 g_q': 2 * torch.einsum('k,nk,nq->kq', a, g['v']**2, g['v']),
+                }
+                rhs_g_integrals: dict[str, torch.Tensor] = {
+                    'gp_k gp_q': torch.einsum('nk,nq->kq', g['vp'], g['vp']),
+                    '4 a_k a_q g_k^2 g_q^2': 4 * torch.einsum('k,q,nk,nq->kq', a, a, g['v']**2, g['v']**2),
+                    '8 a_k a_q gp_k g_k gp_q g_q': 8 * torch.einsum('k,q,nk,nk,nq,nq->kq', a, a, g['vp'], g['v'], g['vp'], g['v']),
+                    '2 a_q gp_k gp_q g_q': 2 * torch.einsum('q,nk,nq,nq->kq', a, g['vp'], g['vp'], g['v']),
+                    '2 a_k g_k^2 g_q': 2 * torch.einsum('k,nk,nq->kq', a, g['v']**2, g['v']),
+                    '4 a_k gp_k g_k gp_q': 4 * torch.einsum('k,nk,nk,nq->kq', a, g['vp'], g['v'], g['vp']),
+                    '-4 a_k a_q g_k^2 g_q^2': -4 * torch.einsum('k,q,nk,nq->kq', a, a, g['v']**2, g['v']**2),
+                    '-2 a_q g_k g_q^2': -2 * torch.einsum('q,nk,nq->kq', a, g['v'], g['v']**2),
+                    '-2 a_k g_k^2 g_q': -2 * torch.einsum('k,nk,nq->kq', a, g['v']**2, g['v']),
+                    'lambda g_k': self.state.lambda_ * torch.einsum('nk->k', g['v']),
+                    '2 lambda a_k g_k^2': 2 * self.state.lambda_ * torch.einsum('k,nk->k', a, g['v']**2),
+                    'lambda g_k g_q': self.state.lambda_ * torch.einsum('nk,nq->kq', g['v'], g['v']),
+                    '2 lambda a_k g_k^2 g_q': 2 * self.state.lambda_ * torch.einsum('k,nk,nq->kq', a, g['v']**2, g['v']),
+                    'lambda a_q g_k g_q^2': self.state.lambda_ * torch.einsum('q,nk,nq->kq', a, g['v'], g['v']**2),
+                    '2 lambda a_k a_q g_k^2 g_q^2': 2 * self.state.lambda_ * torch.einsum('k,q,nk,nq->kq', a, a, g['v']**2, g['v']**2),
+                }
 
-                matrix_a: torch.Tensor = torch.sum(torch.bmm(const_tensor_stack.unsqueeze(2), const_tensor_stack.unsqueeze(1)), dim=0) * self.state.repr.subgrid_size
-                matrix_a = torch.linalg.inv(matrix_a[:n, :n])
-
-                matrix_b: torch.Tensor = -1 * torch.sum(torch.bmm(const_tensor_stack.unsqueeze(2), const_pp_tensor_stack.unsqueeze(1)), dim=0) * self.state.repr.subgrid_size
+                for integral_key in lhs_g_integrals:
+                    lhs_g_integrals[integral_key] = integral_multiplier * lhs_g_integrals[integral_key][:n, :n]
+                for integral_key in rhs_g_integrals:
+                    if len(rhs_g_integrals[integral_key].shape) == 2:
+                        rhs_g_integrals[integral_key] = integral_multiplier * rhs_g_integrals[integral_key][:n, :n]
+                    else:
+                        rhs_g_integrals[integral_key] = integral_multiplier * rhs_g_integrals[integral_key][:n]
 
                 def main_func_rhs(x_: float, state: torch.Tensor) -> torch.Tensor:
                     if n == 1:
-                        u_all_y = const_tensor_stack[:, 0] * state[0]
-                        integrand = const_tensor_stack[:, 0] * torch.exp(u_all_y)
-                        matrix_c = torch.sum(integrand, dim=0) * self.state.repr.subgrid_size
-                        prime = matrix_a[0, 0:1] * (matrix_b[0, 0] * state[0] + self.state.lambda_ * matrix_c)
-                        return torch.cat((state[1:2], prime), dim=0)
+                        h_x = state[0:1]
+                        hp_x = state[1:2]
                     else:
-                        main_func_at_x = torch.cat((self.state.repr.functions[main_func]['v'][self.state.repr.idx(x_)][:n - 1], state[0:1]), dim=0)
-                        u_all_y = torch.mv(const_tensor_stack[:, :n], main_func_at_x)
-                        integrand = const_tensor_stack[:, :n] * torch.exp(u_all_y).unsqueeze(1)
-                        matrix_c = torch.sum(integrand, dim=0) * self.state.repr.subgrid_size
-                        prime = matrix_a[n - 1:, :] @ (torch.mv(matrix_b[:n, :n], main_func_at_x).unsqueeze(1) + self.state.lambda_ * matrix_c.unsqueeze(1)).squeeze(dim=1)
-                        return torch.cat((state[1:2], prime), dim=0)
+                        h_x = torch.cat((self.state.repr.functions['h']['v'][self.state.repr.idx(x_)][:n - 1], state[0:1]))
+                        hp_x = torch.cat((self.state.repr.functions['h']['vp'][self.state.repr.idx(x_)][:n - 1], state[1:2]))
+
+                    matrix_a: torch.Tensor = (
+                        lhs_g_integrals['g_k g_q'] +
+                        torch.outer(h_x, h_x) * lhs_g_integrals['4 a_k a_q g_k^2 g_q^2'] +
+                        torch.outer(torch.ones(h_x.size(dim=0)), h_x) * lhs_g_integrals['2 a_q g_k g_q^2'] +
+                        torch.outer(h_x, torch.ones(h_x.size(dim=0))) * lhs_g_integrals['2 a_k g_k^2 g_q']
+                    )
+
+                    vector_b: torch.Tensor = (
+                        rhs_g_integrals['gp_k gp_q'] @ h_x +
+                        (torch.outer(hp_x, hp_x) * rhs_g_integrals['4 a_k a_q g_k^2 g_q^2']) @ h_x +
+                        (torch.outer(h_x, h_x) * rhs_g_integrals['8 a_k a_q gp_k g_k gp_q g_q']) @ h_x +
+                        rhs_g_integrals['2 a_q gp_k gp_q g_q'] @ (h_x**2) +
+                        torch.einsum('kq,kq->k', rhs_g_integrals['2 a_k g_k^2 g_q'], torch.outer(hp_x, hp_x)) +
+                        torch.einsum('kq,kq->k', rhs_g_integrals['4 a_k gp_k g_k gp_q'], torch.outer(h_x, h_x)) +
+                        (rhs_g_integrals['-4 a_k a_q g_k^2 g_q^2'] * torch.outer(hp_x, hp_x)) @ h_x +
+                        (rhs_g_integrals['-4 a_k a_q g_k^2 g_q^2'] * torch.outer(h_x, hp_x)) @ hp_x +
+                        rhs_g_integrals['-2 a_q g_k g_q^2'] @ (hp_x**2) +
+                        torch.einsum('kq,kq->k', rhs_g_integrals['-2 a_k g_k^2 g_q'], torch.outer(hp_x, hp_x)) +
+                        rhs_g_integrals['lambda g_k'] +
+                        rhs_g_integrals['2 lambda a_k g_k^2'] * h_x +
+                        rhs_g_integrals['lambda g_k g_q'] @ h_x +
+                        rhs_g_integrals['lambda a_q g_k g_q^2'] @ (h_x**2) +
+                        torch.einsum('kq,kq->k', rhs_g_integrals['2 lambda a_k g_k^2 g_q'], torch.outer(h_x, h_x)) +
+                        torch.einsum('kq,kq->k', rhs_g_integrals['2 lambda a_k a_q g_k^2 g_q^2'], torch.outer(h_x, h_x))
+                    )
+
+                    hpp_x = torch.linalg.solve(matrix_a, vector_b)
+                    return torch.cat((state[1:2], hpp_x[n - 1:n]), dim=0)
 
                 mid_point = (self.state.repr.t0 + self.state.repr.t1) / 2
                 bvp_solver_ = BVPSolver(
@@ -308,17 +379,20 @@ class PDESolver:
                 # log
                 print(f'{main_func} variables updated.')
 
+            c_difference = torch.max(torch.abs(self.state.repr.coefficients - last_c)).item()
             h_difference = torch.max(torch.abs(self.state.repr.functions['h']['v'] - last_h)).item()
             g_difference = torch.max(torch.abs(self.state.repr.functions['g']['v'] - last_g)).item()
 
             print(
-                h_difference,
-                g_difference,
-                self._calc_divergence_norm(n)
+                'c:', c_difference,
+                '\th:', h_difference,
+                '\tg:', g_difference,
+                '\tdiv_norm:', self._calc_divergence_norm(n)
             )
 
-            if max(h_difference, g_difference) < self.convergence_tolerance:
+            if max(c_difference, h_difference, g_difference) < self.convergence_tolerance:
                 break
+
 
     def _pass_norm_iterations(self, norm: torch.Tensor):
         def boundary(a: float, b: float, a_state: torch.Tensor, b_state: torch.Tensor) -> torch.Tensor:
