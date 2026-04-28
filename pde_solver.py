@@ -89,7 +89,7 @@ class PDESolver:
         for ix in range(self.state.repr.subgrid_cardinality):
             for iy in range(self.state.repr.subgrid_cardinality):
                 value = self.state.repr.calc(r.subgrid[ix], r.subgrid[iy]).item()
-                nonlinear_part: float = 1 + value + value**2 / 2
+                nonlinear_part: float = 1 + value # + value**2 / 2
                 repr_linear_part: float = (
                     torch.dot(h['vpp'][ix][:n], g['v'][iy][:n]).item() +
                     torch.dot(g['vpp'][iy][:n], h['v'][ix][:n]).item()
@@ -169,6 +169,8 @@ class PDESolver:
 
             try:
                 for n in range(1, self.n + 1):
+                    # log
+                    print(f'Start iterations for n = {n}.', '-' * 40, '|')
                     self._pass_lambda_iterations(n)
             except Exception as e:
                 print(e)
@@ -294,12 +296,12 @@ class PDESolver:
                     '-4 a_k a_q g_k^2 g_q^2': -4 * torch.einsum('k,q,nk,nq->kq', a, a, g['v']**2, g['v']**2),
                     '-2 a_q g_k g_q^2': -2 * torch.einsum('q,nk,nq->kq', a, g['v'], g['v']**2),
                     '-2 a_k g_k^2 g_q': -2 * torch.einsum('k,nk,nq->kq', a, g['v']**2, g['v']),
-                    'lambda g_k': self.state.lambda_ * torch.einsum('nk->k', g['v']),
-                    '2 lambda a_k g_k^2': 2 * self.state.lambda_ * torch.einsum('k,nk->k', a, g['v']**2),
-                    'lambda g_k g_q': self.state.lambda_ * torch.einsum('nk,nq->kq', g['v'], g['v']),
-                    '2 lambda a_k g_k^2 g_q': 2 * self.state.lambda_ * torch.einsum('k,nk,nq->kq', a, g['v']**2, g['v']),
-                    'lambda a_q g_k g_q^2': self.state.lambda_ * torch.einsum('q,nk,nq->kq', a, g['v'], g['v']**2),
-                    '2 lambda a_k a_q g_k^2 g_q^2': 2 * self.state.lambda_ * torch.einsum('k,q,nk,nq->kq', a, a, g['v']**2, g['v']**2),
+                    '-lambda g_k': -self.state.lambda_ * torch.einsum('nk->k', g['v']),
+                    '-2 lambda a_k g_k^2': -2 * self.state.lambda_ * torch.einsum('k,nk->k', a, g['v']**2),
+                    '-lambda g_k g_q': -self.state.lambda_ * torch.einsum('nk,nq->kq', g['v'], g['v']),
+                    '-2 lambda a_k g_k^2 g_q': -2 * self.state.lambda_ * torch.einsum('k,nk,nq->kq', a, g['v']**2, g['v']),
+                    '-lambda a_q g_k g_q^2': -self.state.lambda_ * torch.einsum('q,nk,nq->kq', a, g['v'], g['v']**2),
+                    '-2 lambda a_k a_q g_k^2 g_q^2': -2 * self.state.lambda_ * torch.einsum('k,q,nk,nq->kq', a, a, g['v']**2, g['v']**2),
                 }
 
                 for integral_key in lhs_g_integrals:
@@ -325,7 +327,7 @@ class PDESolver:
                         torch.outer(h_x, torch.ones(h_x.size(dim=0))) * lhs_g_integrals['2 a_k g_k^2 g_q']
                     )
 
-                    vector_b: torch.Tensor = (
+                    matrix_b: torch.Tensor = (
                         rhs_g_integrals['gp_k gp_q'] @ h_x +
                         (torch.outer(hp_x, hp_x) * rhs_g_integrals['4 a_k a_q g_k^2 g_q^2']) @ h_x +
                         (torch.outer(h_x, h_x) * rhs_g_integrals['8 a_k a_q gp_k g_k gp_q g_q']) @ h_x +
@@ -336,15 +338,15 @@ class PDESolver:
                         (rhs_g_integrals['-4 a_k a_q g_k^2 g_q^2'] * torch.outer(h_x, hp_x)) @ hp_x +
                         rhs_g_integrals['-2 a_q g_k g_q^2'] @ (hp_x**2) +
                         torch.einsum('kq,kq->k', rhs_g_integrals['-2 a_k g_k^2 g_q'], torch.outer(hp_x, hp_x)) +
-                        rhs_g_integrals['lambda g_k'] +
-                        rhs_g_integrals['2 lambda a_k g_k^2'] * h_x +
-                        rhs_g_integrals['lambda g_k g_q'] @ h_x +
-                        rhs_g_integrals['lambda a_q g_k g_q^2'] @ (h_x**2) +
-                        torch.einsum('kq,kq->k', rhs_g_integrals['2 lambda a_k g_k^2 g_q'], torch.outer(h_x, h_x)) +
-                        torch.einsum('kq,kq->k', rhs_g_integrals['2 lambda a_k a_q g_k^2 g_q^2'], torch.outer(h_x, h_x))
+                        rhs_g_integrals['-lambda g_k'] +
+                        rhs_g_integrals['-2 lambda a_k g_k^2'] * h_x +
+                        rhs_g_integrals['-lambda g_k g_q'] @ h_x +
+                        rhs_g_integrals['-lambda a_q g_k g_q^2'] @ (h_x**2) +
+                        torch.einsum('kq,kq->k', rhs_g_integrals['-2 lambda a_k g_k^2 g_q'], torch.outer(h_x, h_x)) +
+                        torch.einsum('kq,kq->k', rhs_g_integrals['-2 lambda a_k a_q g_k^2 g_q^2'], torch.outer(h_x, h_x))
                     )
 
-                    hpp_x = torch.linalg.solve(matrix_a, vector_b)
+                    hpp_x = torch.linalg.solve(matrix_a, matrix_b)
                     return torch.cat((state[1:2], hpp_x[n - 1:n]), dim=0)
 
                 mid_point = (self.state.repr.t0 + self.state.repr.t1) / 2
@@ -354,7 +356,7 @@ class PDESolver:
                     a=self.state.repr.t0,
                     b=self.state.repr.t1,
                     m=mid_point,
-                    grid_size=self.state.repr.subgrid_size
+                    grid_size=self.state.repr.grid_size
                 )
                 bvp_init_state = torch.cat(
                     (
@@ -425,7 +427,7 @@ class PDESolver:
                     u_all_y = torch.mv(const_tensor_stack, main_func_at_x)
                     integrand = const_tensor_stack * torch.exp(u_all_y).unsqueeze(1)
                     matrix_c = torch.sum(integrand, dim=0) * self.state.repr.subgrid_size
-                    primes = matrix_a @ (matrix_b @ main_func_at_x + state[-1] * matrix_c)
+                    primes = matrix_a @ (matrix_b @ main_func_at_x - state[-1] * matrix_c)
 
                     return torch.cat((state[self.n:-1], primes, torch.tensor([0])), dim=0)
 
@@ -488,7 +490,7 @@ class PDESolver:
     def _make_continuation_plot(self):
         fig, axes = plt.subplots(1, 1, figsize=(5, 5))
 
-        axes.plot([e[1] for e in self.continuation_data], [-e[0] for e in self.continuation_data], 'b-', label='f', linewidth=1)
+        axes.plot([e[1] for e in self.continuation_data], [e[0] for e in self.continuation_data], 'b-', label='f', linewidth=1)
         axes.set_xlabel('u(0, 0)', fontsize=12)
         axes.set_ylabel('lambda', fontsize=12)
         axes.legend(fontsize=10)
