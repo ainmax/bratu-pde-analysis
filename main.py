@@ -12,7 +12,7 @@ if __name__ == '__main__':
         limit_tolerance=1e-5,
         initial_norm_step=1e-2,
         max_norm_step=0.2,
-        n=2,
+        n=3,
         t0=-1,
         t1=1
     )
