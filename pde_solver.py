@@ -152,6 +152,10 @@ class PDESolver:
 
             self._pass_lambda_iterations(n)
 
+        self._shift_states()
+        self._shift_states()
+        self._shift_states()
+
         while not is_limit_achieved:
             if abs(step) < self.limit_tolerance:
                 # log
@@ -219,7 +223,7 @@ class PDESolver:
 
         while True:
             norm += step
-            self._extrapolate_state()
+            # self._extrapolate_state()
 
             # log
             print('=' * 50)
@@ -317,8 +321,8 @@ class PDESolver:
                         h_x = state[0:1]
                         hp_x = state[1:2]
                     else:
-                        h_x = torch.cat((self.state.repr.functions['h']['v'][self.state.repr.idx(x_)][:n - 1], state[0:1]))
-                        hp_x = torch.cat((self.state.repr.functions['h']['vp'][self.state.repr.idx(x_)][:n - 1], state[1:2]))
+                        h_x = torch.cat((self.state.repr.functions['h']['v'][self.state.repr.idx(x_)][:n - 1], state[0:1]), dim=0)
+                        hp_x = torch.cat((self.state.repr.functions['h']['vp'][self.state.repr.idx(x_)][:n - 1], state[1:2]), dim=0)
 
                     matrix_a: torch.Tensor = (
                         lhs_g_integrals['g_k g_q'] +
@@ -367,7 +371,7 @@ class PDESolver:
                 )
                 main_solution: torch.Tensor = bvp_solver_.solve(
                     init_state=bvp_init_state,
-                    tol=self.bvp_tolerance,
+                    tol=self.bvp_tolerance / 10**(n - 1),
                     max_iter=self.bvp_max_iter
                 )
 

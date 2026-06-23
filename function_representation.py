@@ -51,7 +51,7 @@ class FuncRepr:
                 'vpp': torch.tensor([]),
             },
         }
-        self.coefficients: torch.Tensor = torch.tensor([0.] * n)
+        self.coefficients: torch.Tensor = torch.tensor([1.] * n)
 
         self._setup_functions()
 
